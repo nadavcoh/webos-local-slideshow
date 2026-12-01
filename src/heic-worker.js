@@ -55,6 +55,9 @@ self.onmessage = async (e) => {
     const decoder = new heif.HeifDecoder();
     const images = decoder.decode(new Uint8Array(bytes));
     const image = images && images[0];
+    // Release libheif's native image memory (it lives in the WASM heap and
+    // is never garbage-collected) once we're done with it.
+    const freeImages = () => (images || []).forEach((i) => { try { i.free(); } catch (_) { /* already freed */ } });
     if (!image) throw new Error("No image found in HEIC data.");
 
     const width = image.get_width();
@@ -66,6 +69,7 @@ self.onmessage = async (e) => {
     // (matches the library's own Node.js example, which has no
     // ImageData/canvas to construct one from either).
     image.display({ data: rgba, width, height }, (displayData) => {
+      freeImages();
       if (!displayData) {
         self.postMessage({ id, error: "libheif image.display() failed." });
         return;
