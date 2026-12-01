@@ -85,6 +85,18 @@ const CONFIG = {
   // JPEG quality used when re-encoding a decoded HEIC photo (see "HEIC
   // handling" below) — 0..1, passed straight to canvas.toBlob().
   HEIC_JPEG_QUALITY: 0.9,
+
+  // Decoded HEIC photos are downscaled to fit inside this box before being
+  // re-encoded as JPEG. The TV is 1920x1080, so full-resolution (12MP+)
+  // output is pure memory cost: every displayed/preloaded <img> is decoded
+  // to a full RGBA bitmap (~48MB at 12MP), which is what crashes the app
+  // (and sometimes the TV) after a while.
+  MAX_PHOTO_WIDTH: 1920,
+  MAX_PHOTO_HEIGHT: 1080,
+
+  // The HEIC worker's WASM heap only ever grows, so the worker is torn down
+  // and restarted after this many decodes to hand the memory back.
+  HEIC_WORKER_RECYCLE_EVERY: 8,
 };
 
 /* ---------------------- SUPABASE CLIENT ---------------------- */
@@ -534,6 +546,8 @@ function isHeic(filename) {
 let heicWorker = null;
 let heicWorkerBroken = false;
 let heicRequestId = 0;
+let heicDecodeCount = 0; // decodes since the current worker started
+let heicWorkerCrashes = 0;
 const heicPending = new Map(); // id -> {resolve, reject}
 
 /** Lazily starts the HEIC decode worker on first use. Returns null
@@ -566,11 +580,19 @@ function getHeicWorker() {
   // a prefetch forever, and mark the worker broken so later HEIC
   // photos fall back to the main thread instead of retrying a dead
   // worker every time.
+  // NOTE: despite the comment above, a crash does NOT fall back to
+  // main-thread decoding any more: a worker that died is most likely out
+  // of memory, and repeating the same decode on the main thread is what
+  // takes the whole TV down. A fresh worker is started for the next photo
+  // instead; after repeated crashes HEIC photos are skipped (see
+  // decodeHeicToJpegBlob). Main-thread decoding is only used when the
+  // Worker can't be constructed at all.
   heicWorker.onerror = (err) => {
-    console.error("HEIC worker crashed — decoding on the main thread from now on:", (err && err.message) || err);
-    heicWorkerBroken = true;
-    heicWorker.terminate();
+    heicWorkerCrashes++;
+    console.error(`HEIC worker crashed (#${heicWorkerCrashes}):`, (err && err.message) || err);
+    if (heicWorker) heicWorker.terminate();
     heicWorker = null;
+    heicDecodeCount = 0;
     heicPending.forEach(({ reject }) => reject(new Error("HEIC worker crashed.")));
     heicPending.clear();
   };
@@ -585,7 +607,23 @@ function decodeHeicViaWorker(worker, arrayBuffer) {
     // Transfer the buffer into the worker rather than copying it —
     // it's a few MB for a typical phone photo.
     worker.postMessage({ id, bytes: arrayBuffer }, [arrayBuffer]);
-  }).then(rgbaToJpegBlob);
+  })
+    .then(rgbaToJpegBlob)
+    .then(
+      (blob) => { recycleHeicWorkerIfDue(); return blob; },
+      (err) => { recycleHeicWorkerIfDue(); throw err; }
+    );
+}
+
+/** Restarts the worker every HEIC_WORKER_RECYCLE_EVERY decodes (when idle)
+ *  so its ever-growing WASM heap is released back to the system. */
+function recycleHeicWorkerIfDue() {
+  heicDecodeCount++;
+  if (heicWorker && heicPending.size === 0 && heicDecodeCount >= CONFIG.HEIC_WORKER_RECYCLE_EVERY) {
+    heicWorker.terminate();
+    heicWorker = null;
+    heicDecodeCount = 0;
+  }
 }
 
 /** Same decode, run on the main thread — the fallback path when the
@@ -634,14 +672,38 @@ async function decodeHeicOnMainThread(arrayBuffer) {
  *  operation, not JS-level pixel work, so it's cheap relative to the
  *  actual HEIF decode. */
 function rgbaToJpegBlob({ width, height, buffer }) {
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(buffer), width, height), 0, 0);
+  const full = document.createElement("canvas");
+  full.width = width;
+  full.height = height;
+  full.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(buffer), width, height), 0, 0);
+
+  // Downscale to the screen size (never upscale) — see MAX_PHOTO_WIDTH.
+  const scale = Math.min(1, CONFIG.MAX_PHOTO_WIDTH / width, CONFIG.MAX_PHOTO_HEIGHT / height);
+  let out = full;
+  if (scale < 1) {
+    out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(width * scale));
+    out.height = Math.max(1, Math.round(height * scale));
+    const ctx = out.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(full, 0, 0, out.width, out.height);
+  }
+
+  // Canvas backing stores aren't reliably freed on webOS until the canvas
+  // is shrunk — do that as soon as the JPEG has been produced.
+  const release = () => {
+    full.width = full.height = 0;
+    out.width = out.height = 0;
+  };
 
   return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error("canvas.toBlob() produced no JPEG blob."))),
+    out.toBlob(
+      (blob) => {
+        release();
+        if (blob) resolve(blob);
+        else reject(new Error("canvas.toBlob() produced no JPEG blob."));
+      },
       "image/jpeg",
       CONFIG.HEIC_JPEG_QUALITY
     );
@@ -649,6 +711,9 @@ function rgbaToJpegBlob({ width, height, buffer }) {
 }
 
 function decodeHeicToJpegBlob(arrayBuffer) {
+  if (heicWorkerCrashes >= 5) {
+    return Promise.reject(new Error("HEIC decoding disabled after repeated worker crashes."));
+  }
   const worker = getHeicWorker();
   return worker ? decodeHeicViaWorker(worker, arrayBuffer) : decodeHeicOnMainThread(arrayBuffer);
 }
@@ -876,6 +941,14 @@ async function renderPhoto(meta) {
   hiddenLayer.classList.add("visible");
   visibleLayer.classList.remove("visible");
   [visibleLayer, hiddenLayer] = [hiddenLayer, visibleLayer];
+
+  // hiddenLayer is now the layer that just faded out. Once the crossfade is
+  // done, drop its image so the browser can free that photo's decoded
+  // bitmap (otherwise two full bitmaps stay resident indefinitely).
+  const faded = hiddenLayer;
+  setTimeout(() => {
+    if (!faded.classList.contains("visible")) faded.removeAttribute("src");
+  }, 2500);
   return true;
 }
 
@@ -966,7 +1039,7 @@ function startSlideshow() {
   // First photo gets the network to itself (no competing prefetch, no
   // waiting on geocoding); only once it's on screen do we start
   // filling the prefetch queue.
-  showNextSlide({ fast: true }).finally(() => topUpQueue());
+  showNextSlide({ fast: true }).then(topUpQueue, topUpQueue); // not .finally — old webOS Chromium lacks it
 }
 
 /* ============================================================
