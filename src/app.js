@@ -91,13 +91,131 @@ const CONFIG = {
   // output is pure memory cost: every displayed/preloaded <img> is decoded
   // to a full RGBA bitmap (~48MB at 12MP), which is what crashes the app
   // (and sometimes the TV) after a while.
-  MAX_PHOTO_WIDTH: 1920,
-  MAX_PHOTO_HEIGHT: 1080,
+  MAX_PHOTO_WIDTH: 3840, // 4K TV; drop to 1920x1080 if memory crashes return
+  MAX_PHOTO_HEIGHT: 2160,
 
   // The HEIC worker's WASM heap only ever grows, so the worker is torn down
   // and restarted after this many decodes to hand the memory back.
   HEIC_WORKER_RECYCLE_EVERY: 8,
+
+  // Diagnostics (see the DIAGNOSTICS section): timestamped console logging
+  // of startup/photo-pipeline timing, plus a persisted breadcrumb trail so
+  // the last log lines before a crash survive and are printed on next launch.
+  DEBUG_LOG: true,
+  DEBUG_BREADCRUMBS: 80, // log lines kept in localStorage
+  DEBUG_HEARTBEAT_MS: 30 * 1000, // periodic memory/queue snapshot
 };
+
+
+/* ---------------------- DIAGNOSTICS ---------------------- */
+
+// All timestamps are ms since the page started loading (performance.now()
+// is relative to navigation start), so "+1234ms" reads as "1.2s after
+// launch". Every dlog() line goes to the console AND into a small ring
+// buffer persisted in localStorage: if the app (or the whole TV) dies, the
+// next launch prints the tail of the previous session's log as a warning.
+// The debug lines are not shown on screen. Read them with `ares-inspect`;
+// from its console, dumpDebug() prints the previous + current session.
+const DBG_KEY = "ambient.debug.current";
+const DBG_PREV_KEY = "ambient.debug.previousUnclean";
+const dbgLines = [];
+let dbgClean = false;
+let firstPhotoLogged = false;
+
+function dbgSave() {
+  try {
+    localStorage.setItem(DBG_KEY, JSON.stringify({ clean: dbgClean, at: new Date().toISOString(), lines: dbgLines }));
+  } catch (_) {
+    /* storage full/unavailable — logging must never break the app */
+  }
+}
+
+function dlog(msg) {
+  if (!CONFIG.DEBUG_LOG) return;
+  const line = `[+${Math.round(performance.now())}ms] ${msg}`;
+  console.log(line);
+  dbgLines.push(line);
+  if (dbgLines.length > CONFIG.DEBUG_BREADCRUMBS) dbgLines.shift();
+  dbgSave();
+}
+
+/** Elapsed ms since `t0` (a performance.now() reading), as a string. */
+function msSince(t0) {
+  return `${Math.round(performance.now() - t0)}ms`;
+}
+
+function markCleanExit(reason) {
+  dlog(`clean exit (${reason})`);
+  dbgClean = true;
+  dbgSave();
+}
+
+/** If the previous run never recorded a clean exit, keep its last log lines
+ *  (under DBG_PREV_KEY) and print them. "Not clean" means: crash, out-of-
+ *  memory kill, TV power loss, or webOS simply closing the app without
+ *  firing pagehide — the breadcrumbs tell you which (e.g. a decode was in
+ *  flight and heap was climbing = memory). */
+(function reportPreviousSession() {
+  try {
+    const raw = localStorage.getItem(DBG_KEY);
+    if (!raw) return;
+    const prev = JSON.parse(raw);
+    if (prev && prev.clean === false && prev.lines && prev.lines.length) {
+      localStorage.setItem(DBG_PREV_KEY, raw);
+      console.warn(
+        `PREVIOUS SESSION DID NOT RECORD A CLEAN EXIT (last log written ${prev.at}). ` +
+          `Last ${prev.lines.length} lines:\n${prev.lines.join("\n")}`
+      );
+    } else {
+      console.log("Previous session ended cleanly.");
+    }
+  } catch (_) {
+    /* ignore corrupt breadcrumbs */
+  }
+})();
+
+/** Console helper: prints the stored previous-unclean session and the
+ *  current one. Call dumpDebug() from the ares-inspect console. */
+window.dumpDebug = function dumpDebug() {
+  let prev = null;
+  try {
+    prev = JSON.parse(localStorage.getItem(DBG_PREV_KEY));
+  } catch (_) {
+    /* none */
+  }
+  console.log(`--- previous unclean session (${prev ? prev.at : "none recorded"}) ---\n${prev ? prev.lines.join("\n") : ""}`);
+  console.log(`--- current session ---\n${dbgLines.join("\n")}`);
+};
+
+function dmem() {
+  const mb = (n) => Math.round(n / 1048576);
+  const parts = [];
+  const m = performance.memory; // Chromium-only, non-standard; absent on some builds
+  if (m) parts.push(`jsHeap ${mb(m.usedJSHeapSize)}MB used / ${mb(m.totalJSHeapSize)}MB total (limit ${mb(m.jsHeapSizeLimit)}MB)`);
+  const blobs = history.concat(upcoming).filter((x) => x && x.displayUrl && x.displayUrl.startsWith("blob:")).length;
+  parts.push(`history ${history.length}, queue ${upcoming.length}, blobUrls ${blobs}`);
+  parts.push(`heicWorker ${heicWorker ? "up" : "down"} (decodes ${heicDecodeCount}, crashes ${heicWorkerCrashes})`);
+  return parts.join(" | ");
+}
+
+window.addEventListener("error", (e) => dlog(`window.onerror: ${e.message} @ ${(e.filename || "").split("/").pop()}:${e.lineno}`));
+window.addEventListener("unhandledrejection", (e) => dlog(`unhandledrejection: ${(e.reason && e.reason.message) || e.reason}`));
+window.addEventListener("pagehide", () => markCleanExit("pagehide"));
+document.addEventListener("visibilitychange", () => dlog(`visibility: ${document.visibilityState}`));
+
+dlog(`app.js executing — script loading/parsing took ${Math.round(performance.now())}ms since launch`);
+dlog(
+  `env: ${navigator.userAgent} | screen ${screen.width}x${screen.height} | inner ${window.innerWidth}x${window.innerHeight} | dpr ${window.devicePixelRatio}`
+);
+try {
+  // Which blocking <script>s cost the most before app.js could even start?
+  performance
+    .getEntriesByType("resource")
+    .filter((r) => r.initiatorType === "script" || /\.js(\?|$)/.test(r.name))
+    .forEach((r) => dlog(`  script ${r.name.split("/").slice(-2).join("/")}: ${Math.round(r.duration)}ms (ended +${Math.round(r.responseEnd)}ms)`));
+} catch (_) {
+  /* Resource Timing unavailable */
+}
 
 /* ---------------------- SUPABASE CLIENT ---------------------- */
 
@@ -281,6 +399,7 @@ async function fetchPhotoByWaId(waId) {
  * knowing which hashes row (i.e. which hash_id) is being requested.
  */
 async function fetchPhotoByWaRow(waRow) {
+  const th = performance.now();
   const { data: hashRows, error: hashError } = await supabaseClient
     .from("hashes")
     // lat/lon are plain columns; the place name lives in the small
@@ -305,7 +424,7 @@ async function fetchPhotoByWaRow(waRow) {
   // console already shows which photo was in flight, right above the
   // error. Covers both the random path and debugShowPhoto(), since
   // both funnel through this one function.
-  console.log(`Fetched wa id ${waRow.id} — ${meta.filename}`);
+  dlog(`Fetched wa id ${waRow.id} — ${meta.filename} (hashes query ${msSince(th)})`);
   return meta;
 }
 
@@ -317,6 +436,7 @@ async function fetchPhotoByWaRow(waRow) {
  * needed once every SLIDE_INTERVAL_MS, not in a tight loop.
  */
 async function fetchRandomPhoto() {
+  const tq = performance.now();
   const { count, error: countError } = await supabaseClient
     .from("wa")
     .select("id_hash", { count: "exact", head: true })
@@ -327,6 +447,7 @@ async function fetchRandomPhoto() {
   if (countError) throw countError;
   if (!count) throw new Error("No eligible photos found in the wa table.");
 
+  dlog(`query: wa count = ${count} (${msSince(tq)})`);
   const offset = Math.floor(Math.random() * count);
 
   const { data: waRows, error: waError } = await supabaseClient
@@ -341,6 +462,7 @@ async function fetchRandomPhoto() {
   if (waError) throw waError;
   const waRow = waRows && waRows[0];
   if (!waRow || !waRow.id_hash) throw new Error("Random wa row had no id_hash.");
+  dlog(`query: wa row at offset ${offset} = id ${waRow.id} (${msSince(tq)} since start of picking)`);
 
   return fetchPhotoByWaRow(waRow);
 }
@@ -442,6 +564,7 @@ function reverseGeocode(coords) {
     const wait = GEOCODE_MIN_INTERVAL_MS - (Date.now() - lastGeocodeAt);
     if (wait > 0) await sleep(wait);
     lastGeocodeAt = Date.now();
+    const tg = performance.now();
 
     try {
       const res = await fetch(
@@ -450,6 +573,7 @@ function reverseGeocode(coords) {
       if (!res.ok) throw new Error(`Nominatim returned ${res.status}`);
       const place = extractPlaceName(await res.json());
       geocodeCache.set(key, place);
+      dlog(`geocode ${key} -> ${place || "(none)"} (throttle wait ${Math.max(0, Math.round(wait))}ms + request ${msSince(tg)})`);
       return place;
     } catch (err) {
       console.error("Reverse geocoding failed:", err);
@@ -565,6 +689,7 @@ function getHeicWorker() {
     return null;
   }
 
+  dlog("HEIC worker started");
   heicWorker.onmessage = (e) => {
     const { id, width, height, buffer, error } = e.data;
     const pending = heicPending.get(id);
@@ -589,6 +714,7 @@ function getHeicWorker() {
   // Worker can't be constructed at all.
   heicWorker.onerror = (err) => {
     heicWorkerCrashes++;
+    dlog(`HEIC worker CRASHED (#${heicWorkerCrashes}): ${(err && err.message) || err} | ${dmem()}`);
     console.error(`HEIC worker crashed (#${heicWorkerCrashes}):`, (err && err.message) || err);
     if (heicWorker) heicWorker.terminate();
     heicWorker = null;
@@ -620,6 +746,7 @@ function decodeHeicViaWorker(worker, arrayBuffer) {
 function recycleHeicWorkerIfDue() {
   heicDecodeCount++;
   if (heicWorker && heicPending.size === 0 && heicDecodeCount >= CONFIG.HEIC_WORKER_RECYCLE_EVERY) {
+    dlog(`HEIC worker recycled after ${heicDecodeCount} decodes`);
     heicWorker.terminate();
     heicWorker = null;
     heicDecodeCount = 0;
@@ -672,6 +799,7 @@ async function decodeHeicOnMainThread(arrayBuffer) {
  *  operation, not JS-level pixel work, so it's cheap relative to the
  *  actual HEIF decode. */
 function rgbaToJpegBlob({ width, height, buffer }) {
+  dlog(`HEIC decoded: ${width}x${height} (${Math.round((width * height * 4) / 1048576)}MB raw RGBA)`);
   const full = document.createElement("canvas");
   full.width = width;
   full.height = height;
@@ -701,8 +829,10 @@ function rgbaToJpegBlob({ width, height, buffer }) {
     out.toBlob(
       (blob) => {
         release();
-        if (blob) resolve(blob);
-        else reject(new Error("canvas.toBlob() produced no JPEG blob."));
+        if (blob) {
+          dlog(`JPEG re-encoded: ${Math.round(blob.size / 1024)}KB`);
+          resolve(blob);
+        } else reject(new Error("canvas.toBlob() produced no JPEG blob."));
       },
       "image/jpeg",
       CONFIG.HEIC_JPEG_QUALITY
@@ -771,9 +901,11 @@ async function resolvePhotoDisplayUrl(meta) {
   const rawUrl = photoImageUrl(meta);
   if (!isHeic(meta.filename)) return rawUrl;
 
+  const tDl = performance.now();
   const res = await fetch(rawUrl);
   if (!res.ok) throw new Error(`Photo server returned ${res.status} for ${meta.filename}`);
   const bytes = await res.arrayBuffer();
+  dlog(`${meta.filename}: downloaded ${(bytes.byteLength / 1048576).toFixed(1)}MB in ${msSince(tDl)}`);
 
   const sniff = sniffHeicNamedFile(bytes, rawUrl);
   if (sniff.kind === "browser-native") {
@@ -784,7 +916,9 @@ async function resolvePhotoDisplayUrl(meta) {
     return URL.createObjectURL(new Blob([bytes], { type: sniff.mime }));
   }
 
+  const tDec = performance.now();
   const jpegBlob = await decodeHeicToJpegBlob(bytes);
+  dlog(`${meta.filename}: HEIC decode+re-encode took ${msSince(tDec)} | ${dmem()}`);
   return URL.createObjectURL(jpegBlob);
 }
 
@@ -831,7 +965,12 @@ let toppingUpQueue = false; // guards against overlapping top-up calls
 function preloadImage(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = () => resolve(url);
+    const tImg = performance.now();
+    img.onload = () => {
+      const mp = (img.naturalWidth * img.naturalHeight) / 1e6;
+      dlog(`image loaded: ${url.startsWith("blob:") ? "blob" : url.split("?")[0].split("/").pop()} ${img.naturalWidth}x${img.naturalHeight} (${mp.toFixed(1)}MP ≈ ${Math.round(mp * 4)}MB decoded) in ${msSince(tImg)}`);
+      resolve(url);
+    };
     img.onerror = () => reject(new Error(`Image failed to load: ${url}`));
     img.src = url;
   });
@@ -891,8 +1030,11 @@ async function topUpQueue() {
   try {
     while (upcoming.length < CONFIG.PREFETCH_DEPTH) {
       try {
-        upcoming.push(await fetchAndPreloadOne());
+        const ready = await fetchAndPreloadOne();
+        upcoming.push(ready);
+        dlog(`prefetch: ready ${ready.waId} ${ready.filename} (queue ${upcoming.length}/${CONFIG.PREFETCH_DEPTH})`);
       } catch (err) {
+        dlog(`prefetch FAILED: ${(err && err.message) || err}`);
         console.error("Prefetch failed, will retry on next advance:", err);
         break;
       }
@@ -906,7 +1048,11 @@ async function topUpQueue() {
  *  it's ready, or fetched inline as a fallback (e.g. right at boot,
  *  before the first top-up has had time to finish). */
 async function takeNextUpcoming({ fast = false } = {}) {
-  if (upcoming.length > 0) return upcoming.shift();
+  if (upcoming.length > 0) {
+    dlog(`slide: taking from prefetch queue (${upcoming.length} ready)`);
+    return upcoming.shift();
+  }
+  dlog(`slide: prefetch queue EMPTY — fetching inline${fast ? " (fast first-photo path)" : ""}`);
   try {
     return await fetchAndPreloadOne({ blockOnGeocode: !fast });
   } catch (err) {
@@ -929,6 +1075,7 @@ async function renderPhoto(meta) {
     await preloadImage(url);
   } catch (e) {
     console.error(e);
+    dlog(`render FAILED for wa id ${meta.waId} ${meta.filename}: ${e.message}`);
     return false;
   }
 
@@ -941,6 +1088,11 @@ async function renderPhoto(meta) {
   hiddenLayer.classList.add("visible");
   visibleLayer.classList.remove("visible");
   [visibleLayer, hiddenLayer] = [hiddenLayer, visibleLayer];
+  dlog(`render: wa id ${meta.waId} ${meta.filename} on screen | ${dmem()}`);
+  if (!firstPhotoLogged) {
+    firstPhotoLogged = true;
+    dlog("*** FIRST PHOTO ON SCREEN ***");
+  }
 
   // hiddenLayer is now the layer that just faded out. Once the crossfade is
   // done, drop its image so the browser can free that photo's decoded
@@ -963,7 +1115,10 @@ async function showNextSlide({ fast = false } = {}) {
     meta = history[historyIndex];
   } else {
     meta = await takeNextUpcoming({ fast });
-    if (!meta) return false; // next timer tick retries
+    if (!meta) {
+      dlog("slide: no photo available this tick; will retry on next timer tick");
+      return false; // next timer tick retries
+    }
     consumedFromQueue = true;
     history.push(meta);
     // Evicting from history is the one place a shown photo is truly
@@ -1033,6 +1188,7 @@ function stopClock() {
 }
 
 function startSlideshow() {
+  dlog("startSlideshow: slideshow screen + clock shown; fetching first photo");
   showScreen("slideshow");
   startClock();
   restartSlideTimer();
@@ -1054,6 +1210,7 @@ function startSlideshow() {
 function exitApp() {
   hideMenu();
   cancelScreenSaverBridge();
+  markCleanExit("exitApp");
   window.close();
 }
 
@@ -1356,9 +1513,12 @@ window.debugShowPhoto = function debugShowPhoto(waId) {
  * ============================================================ */
 
 async function boot() {
+  dlog("boot: start");
   showScreen("boot");
   try {
+    const tSess = performance.now();
     const { data } = await supabaseClient.auth.getSession();
+    dlog(`boot: getSession done in ${msSince(tSess)} (session ${data.session ? "found" : "NONE — pairing needed"})`);
     let session = data.session;
 
     if (!session) {
@@ -1372,6 +1532,7 @@ async function boot() {
     startSlideshow();
   } catch (err) {
     console.error(err);
+    dlog(`boot: FAILED — ${(err && err.message) || err}`);
     showScreen("pairing");
     showError(err.message || "Something went wrong during setup.");
   }
@@ -1380,3 +1541,4 @@ async function boot() {
 suppressScreenSaverViaLuna(); // best-effort; check console via ares-inspect if in doubt
 startKeepaliveVideo(); // primary mechanism — needs no special permission
 boot();
+setInterval(() => dlog(`heartbeat ${dmem()}`), CONFIG.DEBUG_HEARTBEAT_MS);

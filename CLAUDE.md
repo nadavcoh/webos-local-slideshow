@@ -611,10 +611,25 @@ structured even though the specific APIs are gone:
   `renderPhoto()`/`formatLocation()` even for a "quick fix" — that
   would reintroduce exactly the latency the prefetch queue exists to
   avoid.
+- **Diagnostics / debug logging (`dlog`).** `app.js` has a DIAGNOSTICS
+  section (CONFIG.DEBUG_*): every `dlog()` line is timestamped in ms since
+  launch, goes to the console, and is kept in a ring buffer in
+  localStorage. It covers boot/getSession, each Supabase query, photo
+  download, HEIC decode (dimensions, ms, JPEG size), image load
+  (megapixels), geocode, prefetch/queue state, render, worker
+  start/recycle/crash, window errors and unhandled rejections, plus a
+  heartbeat every 30s with JS heap (if `performance.memory` exists),
+  history/queue/blob-URL counts. On the next launch, if the previous run
+  never recorded a clean exit (`pagehide`/Exit button), its last lines are
+  printed as a console warning and kept under `ambient.debug.previousUnclean`
+  — which is how to see what was happening right before a crash/TV
+  reboot. From `ares-inspect`, `dumpDebug()` prints previous + current.
+  Look for `*** FIRST PHOTO ON SCREEN ***` to read startup time.
+  Set `CONFIG.DEBUG_LOG = false` to silence it.
 - **Memory budget (crashes / TV reboots).** The TV has little RAM and
   every on-screen or preloaded `<img>` is decoded to a full RGBA bitmap
   (~48MB for a 12MP photo). So: decoded HEIC output is downscaled to
-  fit 1920x1080 (`CONFIG.MAX_PHOTO_WIDTH/HEIGHT`) in `rgbaToJpegBlob`,
+  fit `CONFIG.MAX_PHOTO_WIDTH/HEIGHT` (now 3840x2160 for the 4K TV; drop to 1920x1080 if memory crashes return) in `rgbaToJpegBlob`,
   and both canvases are shrunk to 0x0 right after `toBlob`; the layer
   that just faded out has its `src` removed after the crossfade; the
   HEIC worker frees its libheif images and is recycled every
