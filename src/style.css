@@ -20,6 +20,13 @@
   box-sizing: border-box;
 }
 
+html {
+  /* Layout is authored for a real 3840x2160 viewport (see index.html's
+     viewport meta + appinfo.json). All rem-based sizes below scale off
+     this: 32px is exactly 2x the old 1080p layout's 16px. */
+  font-size: 32px;
+}
+
 html, body {
   width: 100vw;
   height: 100vh;
@@ -51,10 +58,10 @@ html, body {
 }
 
 .boot-spinner {
-  width: 48px;
-  height: 48px;
+  width: 96px;
+  height: 96px;
   border-radius: 50%;
-  border: 3px solid rgba(255, 255, 255, 0.15);
+  border: 6px solid rgba(255, 255, 255, 0.15);
   border-top-color: var(--fg-dim);
   animation: spin 1s linear infinite;
 }
@@ -123,8 +130,8 @@ html, body {
 .pairing-qr canvas,
 .pairing-qr img {
   background: #fff;
-  padding: 24px;
-  border-radius: 12px;
+  padding: 48px;
+  border-radius: 24px;
 }
 
 .pairing-error {
@@ -179,7 +186,7 @@ html, body {
   font-weight: 300;
   letter-spacing: 0.04em;
   color: rgba(255, 255, 255, 0.75);
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
 }
 
 .overlay-location {
@@ -187,7 +194,7 @@ html, body {
   font-weight: 300;
   letter-spacing: 0.03em;
   color: rgba(255, 255, 255, 0.55);
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
 }
 
 .overlay-location:empty {
@@ -200,7 +207,7 @@ html, body {
   font-weight: 300;
   letter-spacing: 0.02em;
   color: rgba(255, 255, 255, 0.35);
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
 }
 
 .overlay-filename:empty {
@@ -226,7 +233,7 @@ html, body {
   font-weight: 200;
   letter-spacing: 0.04em;
   color: rgba(255, 255, 255, 0.8);
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65);
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.65);
 }
 
 .clock-date {
@@ -234,7 +241,7 @@ html, body {
   font-weight: 300;
   letter-spacing: 0.04em;
   color: rgba(255, 255, 255, 0.6);
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
 }
 
 /* ---------------- Remote-control menu ---------------- */
@@ -286,8 +293,8 @@ html, body {
   text-transform: uppercase;
   color: var(--fg);
   background: rgba(255, 255, 255, 0.08);
-  border: 2px solid rgba(255, 255, 255, 0.25);
-  border-radius: 10px;
+  border: 4px solid rgba(255, 255, 255, 0.25);
+  border-radius: 20px;
   padding: 1.1rem 2.2rem;
   cursor: pointer;
 }

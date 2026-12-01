@@ -611,6 +611,13 @@ structured even though the specific APIs are gone:
   `renderPhoto()`/`formatLocation()` even for a "quick fix" — that
   would reintroduce exactly the latency the prefetch queue exists to
   avoid.
+- **The layout is authored for a real 4K viewport (3840x2160).**
+  `appinfo.json` resolution, the viewport meta in `index.html`, and
+  `html { font-size: 32px }` in `style.css` all agree; every size in the
+  CSS is rem (or %/vw/vh) so it scales off that root size, and the few
+  px values (spinner, QR padding, borders) and the QR code's 960px size
+  in `runPairing` are already doubled. Keep new sizes in rem — don't
+  reintroduce 1080p-era px values.
 - **Diagnostics / debug logging (`dlog`).** `app.js` has a DIAGNOSTICS
   section (CONFIG.DEBUG_*): every `dlog()` line is timestamped in ms since
   launch, goes to the console, and is kept in a ring buffer in

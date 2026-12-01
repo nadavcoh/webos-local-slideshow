@@ -345,7 +345,7 @@ async function runPairing() {
   el.connectUrl.textContent = loginUrl.replace(/^https?:\/\//, "");
   el.connectQr.innerHTML = "";
   // eslint-disable-next-line no-undef
-  new QRCode(el.connectQr, { text: loginUrl, width: 480, height: 480 });
+  new QRCode(el.connectQr, { text: loginUrl, width: 960, height: 960 }); // 4K layout: 2x the old 480px
   el.connectStatus.textContent = "Waiting for sign-in on your phone…";
 
   const tokens = await pollTvHandoff(tvSessionId);
