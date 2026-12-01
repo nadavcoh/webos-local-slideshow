@@ -611,6 +611,20 @@ structured even though the specific APIs are gone:
   `renderPhoto()`/`formatLocation()` even for a "quick fix" — that
   would reintroduce exactly the latency the prefetch queue exists to
   avoid.
+- **Memory budget (crashes / TV reboots).** The TV has little RAM and
+  every on-screen or preloaded `<img>` is decoded to a full RGBA bitmap
+  (~48MB for a 12MP photo). So: decoded HEIC output is downscaled to
+  fit 1920x1080 (`CONFIG.MAX_PHOTO_WIDTH/HEIGHT`) in `rgbaToJpegBlob`,
+  and both canvases are shrunk to 0x0 right after `toBlob`; the layer
+  that just faded out has its `src` removed after the crossfade; the
+  HEIC worker frees its libheif images and is recycled every
+  `HEIC_WORKER_RECYCLE_EVERY` decodes (WASM heap never shrinks); and a
+  worker crash does NOT fall back to main-thread decoding (that retry
+  is what took the whole TV down) — a fresh worker is started instead,
+  and HEIC is skipped after 5 crashes. Don't use `Promise.prototype.finally`
+  (old webOS Chromium lacks it). Non-HEIC JPEGs are still served at full
+  resolution by the photo server, so resizing there is the next step if
+  crashes persist.
 - **Startup latency: the first photo takes a fast path.** At boot,
   `startSlideshow()` calls `showNextSlide({ fast: true })` and only
   starts `topUpQueue()` after that first photo is on screen. `fast`
