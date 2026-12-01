@@ -39,7 +39,9 @@ web app.
     what makes Left-arrow "previous" still work despite there being no
     fixed list.
   - **"Repick Photos" has no equivalent** and was dropped from the
-    remote menu (now just "Log Out"). There's no per-session picker
+    remote menu (then just "Log Out"; since 1.0.2 the menu also has a
+    first, focused "Exit" button and Log Out asks for confirmation with
+    No as the default — see CLAUDE.md). There's no per-session picker
     selection anymore — flag if you'd rather that button do something
     else (e.g. force-skip to a new random photo, which Right-arrow
     already does during manual browsing).

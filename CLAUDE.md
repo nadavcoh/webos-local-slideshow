@@ -116,7 +116,7 @@ pairing-backend/        ← RETIRED — superseded by webapp/api/auth/*, safe to
                            once the new flow is confirmed working end-to-end
 ```
 
-## Remote-control menu (log out) + manual photo nav
+## Remote-control menu (exit, log out) + manual photo nav
 
 While the slideshow is playing:
 
@@ -762,6 +762,12 @@ GitHub account").
   workflow section above), so install/update the app there first if `src/`
   changed.
 
+- **Check the menu's Exit button on the real TV (added in 1.0.2, only
+  syntax-checked).** From the slideshow: press OK (menu opens on Exit), press
+  OK again, and the app should close. If `window.close()` doesn't close it,
+  use `ares-inspect` before swapping the mechanism. Also check Log Out →
+  "Log out?" (No focused) → No returns to the slideshow, and Yes drops back to
+  the QR.
 - **Run `server/photo_serve.py`** on the LAN machine in place of the
   plain `python -m http.server` it's replacing — see "Duplicate
   filenames on the LAN photo server" above and the README's "Photo

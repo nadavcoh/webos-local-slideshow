@@ -78,8 +78,11 @@ Replace, in your actual repo:
 - [ ] Reboot the TV (or relaunch the app) and confirm it skips
       pairing entirely — session should persist via Supabase's own
       token refresh
-- [ ] Use the remote menu's **Log Out**, confirm it drops back to a
-      fresh QR
+- [ ] Use the remote menu's **Log Out**, confirm it asks "Log out?" with
+      **No** focused (No returns to the slideshow), then **Yes, Log Out**
+      drops back to a fresh QR
+- [ ] Press OK twice during the slideshow (menu opens on **Exit**, then
+      activate it) and confirm the app closes
 
 ## 6. Retire `pairing-backend/`
 
