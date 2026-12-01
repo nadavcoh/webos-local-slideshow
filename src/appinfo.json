@@ -1,6 +1,6 @@
 {
   "id": "com.yourdomain.ambientphotos",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "vendor": "Your Name",
   "type": "web",
   "main": "index.html",
@@ -8,7 +8,7 @@
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "bgColor": "#000000",
-  "resolution": "1920x1080",
+  "resolution": "3840x2160",
   "iconColor": "#000000",
   "disableBackHistoryAPI": true,
   "handlesRelaunch": false,
