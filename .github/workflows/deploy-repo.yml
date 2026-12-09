@@ -11,6 +11,9 @@ on:
     paths:
       - "src/**"
       - ".github/workflows/deploy-repo.yml"
+  # kidtube-tv (nadavcoh/kidtube-tv) sends this when its tv/ app changes.
+  repository_dispatch:
+    types: [kidtube-tv-updated]
   workflow_dispatch: {}
 
 jobs:
@@ -109,6 +112,17 @@ jobs:
           --app-exclude secrets.local.js
           --app-exclude secrets.local.js.example
 
+      # Second app in this repo: the kids' YouTube player. Its repo is public,
+      # so no token is needed to check it out.
+      - name: Checkout kidtube-tv
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository_owner }}/kidtube-tv
+          path: kidtube-tv
+
+      - name: Package kidtube-tv ipk
+        run: ares-package kidtube-tv/tv --no-minify -o out-kidtube
+
       - name: Locate built ipk
         id: ipk
         run: |
@@ -163,11 +177,45 @@ jobs:
           console.log(JSON.stringify({ ...manifest, iconUri: iconUri ? "<data uri>" : "" }, null, 2));
           EOF
 
+      # Appends kidtube-tv to the apps.json generated above (one repo, two apps).
+      - name: Add kidtube-tv to apps.json
+        env:
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository_owner }}/kidtube-tv
+        run: |
+          node - <<'EOF'
+          const fs = require("fs");
+          const crypto = require("crypto");
+          const path = require("path");
+          const info = JSON.parse(fs.readFileSync("kidtube-tv/tv/appinfo.json", "utf8"));
+          const ipk = fs.readdirSync("out-kidtube").find((f) => f.endsWith(".ipk"));
+          if (!ipk) throw new Error("kidtube-tv ipk not found in out-kidtube/");
+          const ipkBuf = fs.readFileSync(path.join("out-kidtube", ipk));
+          const sha256 = crypto.createHash("sha256").update(ipkBuf).digest("hex");
+          let iconUri = "";
+          for (const f of ["kidtube-tv/tv/icon.png", "kidtube-tv/tv/largeIcon.png"]) {
+            if (fs.existsSync(f)) { iconUri = "data:image/png;base64," + fs.readFileSync(f).toString("base64"); break; }
+          }
+          const manifest = {
+            id: info.id, version: info.version, type: info.type || "web", title: info.title,
+            appDescription: info.description || info.title, iconUri, sourceUrl: process.env.SOURCE_URL,
+            rootRequired: false, ipkUrl: ipk, ipkSize: ipkBuf.length, ipkHash: { sha256 },
+          };
+          const repo = JSON.parse(fs.readFileSync("apps.json", "utf8"));
+          if (repo.packages.some((p) => p.id === info.id)) {
+            throw new Error("App id " + info.id + " is already in apps.json: kidtube-tv must use its own id");
+          }
+          repo.packages.push({ id: info.id, title: info.title, iconUri, manifest });
+          repo.paging = { page: 1, count: repo.packages.length, maxPage: 1, itemsTotal: repo.packages.length };
+          fs.writeFileSync("apps.json", JSON.stringify(repo, null, 2) + "\n");
+          console.log("Added " + info.id + " " + info.version + " (" + ipk + ")");
+          EOF
+
       - name: Assemble dist/
         run: |
           mkdir -p dist
           mv "${{ steps.ipk.outputs.path }}" dist/
           mv apps.json dist/
+          mv out-kidtube/*.ipk dist/
 
       # Credentials are NOT embedded: they are read at runtime from the
       # REPO_USERNAME / REPO_PASSWORD environment variables configured on
