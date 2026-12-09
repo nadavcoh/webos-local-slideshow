@@ -52,7 +52,7 @@ webos-photos-slideshow/
 │   ├── heic-worker.js               ← off-main-thread HEIC→JPEG decode (see CLAUDE.md "HEIC photos")
 │   ├── vendor/libheif/               ← vendored WASM build of libheif used by heic-worker.js
 │   └── secrets.local.js.example     ← copy to secrets.local.js (gitignored) for local testing
-├── .github/workflows/          ← deploy-repo.yml (builds the .ipk and publishes the homebrew repo the TV installs from); the old deploy-webos.yml (push to the TV over Tailscale) was removed, see section 6 (historical)
+├── .github/workflows/          ← deploy-repo.yml (builds the .ipk and publishes the homebrew repo the TV installs from; it also builds and publishes the kids' player from `nadavcoh/kidtube-tv`, see section 6e); the old deploy-webos.yml (push to the TV over Tailscale) was removed, see section 6 (historical)
 ├── server/                      ← LAN photo server — runs on a machine in your home LAN, NOT packaged/deployed by anything above
 │   ├── photo_serve.py             serves photo bytes; disambiguates duplicate filenames via ?hash_id= (see CLAUDE.md)
 │   ├── photo_serve_dryrun.py      read-only: reports every duplicate-filename group + what the resolver would pick, without running the server
@@ -555,7 +555,12 @@ HTTP Basic Auth, so it can be added as a webOS homebrew repository. This is how
 the TV gets the app now (it replaced `deploy-webos.yml`, section 6 above). The
 workflow never touches the TV itself: install or update the app from the
 Homebrew Channel on the TV. It runs on pushes to `main` that change `src/**`
-and can be started manually from the Actions tab.
+(or the workflow file), when `nadavcoh/kidtube-tv` sends a `kidtube-tv-updated`
+dispatch event, and can be started manually from the Actions tab.
+
+**This homebrew repo hosts two apps** (added 2026-12-09): this slideshow and the
+kids' YouTube player from [`nadavcoh/kidtube-tv`](https://github.com/nadavcoh/kidtube-tv).
+See "Second app: kidtube-tv" at the end of this section.
 
 Setup: create an empty Vercel project for it, add the GitHub secrets
 `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`, and set
@@ -585,6 +590,39 @@ Details worth knowing:
   is **not verified**; if it can't, try `https://user:pass@<host>/apps.json`.
 - Quick check: `curl -i <url>/apps.json` should return `401`, and
   `curl -u "$REPO_USERNAME:$REPO_PASSWORD" <url>/apps.json` the JSON.
+
+#### Second app: kidtube-tv
+
+The repo `nadavcoh/kidtube-tv` (a kid-safe YouTube player, app id
+`com.nadavcoh.kidtubetv`) ships through this same workflow, because a deploy
+replaces the whole `dist/` folder of the one Vercel project and two workflows
+deploying separately would erase each other. The extra steps are additive; the
+slideshow steps above are unchanged:
+
+1. **Checkout kidtube-tv**: `actions/checkout` of the public repo into
+   `kidtube-tv/` (no token needed while it stays public).
+2. **Package kidtube-tv ipk**: `ares-package kidtube-tv/tv --no-minify -o out-kidtube`
+   (a separate output folder, so the slideshow's "Locate built ipk" step still
+   sees only its own `.ipk`).
+3. **Add kidtube-tv to apps.json**: appends a second package (with its own
+   manifest, hash, size and icon) to the generated `apps.json` and updates
+   `paging`. It fails loudly if the app id already exists in `apps.json`, so the
+   two apps must keep different ids.
+4. **Assemble dist/** also moves `out-kidtube/*.ipk` into `dist/`.
+
+Notes:
+
+- No secrets are injected into the kids' app: its `tv/config.js` only holds public
+  values (Supabase URL and anon key, the companion app URL), and its app id and
+  vendor are committed in `tv/appinfo.json`.
+- Every run republishes both apps. A push to `kidtube-tv` does not run this
+  workflow by itself: its `.github/workflows/deploy-notify.yml` sends the
+  `kidtube-tv-updated` event, which needs a repository secret
+  `SLIDESHOW_DISPATCH_TOKEN` in `kidtube-tv` (a fine-grained token limited to
+  this repo with Contents: read and write; without it that step only logs a
+  warning). Run this workflow manually if you need to republish without a change.
+- After the first combined run, the Homebrew Channel on the TV shows both apps
+  after a repository refresh.
 
 ## Notes / things to adjust for your setup
 

@@ -15,7 +15,8 @@ returns — see "Reverse geocoding is deliberately maximal" below), plus
 an optional wa-id + filename overlay, on by default — see
 `CONFIG.SHOW_FILENAME_OVERLAY`, mainly useful while debugging (also
 see `window.debugShowPhoto()`, below). Installed on the TV from a
-webOS homebrew repo that `deploy-repo.yml` publishes; the earlier Action that
+webOS homebrew repo that `deploy-repo.yml` publishes (the same repo also hosts the
+kids' player from `nadavcoh/kidtube-tv`, see "Second app" below); the earlier Action that
 pushed the app to the TV over Tailscale (`deploy-webos.yml`) was removed on
 2026-11-25 — see "Removed workflow: `deploy-webos.yml` (historical)" below.
 
@@ -110,7 +111,7 @@ server/                 ← LAN photo server, run manually on whichever machine 
   photo_serve_dryrun.py    read-only: reports every collision + what the resolver would pick, no server needed
   requirements.txt          Python deps for both scripts (Pillow>=9.4, pillow-heif, psycopg2-binary); `pip install -r server/requirements.txt`. Keep it in sync if either script gains a third-party import
   config.json               (repo owner adds this, gitignored) direct Postgres credentials - same shape as phash's own config.json, NOT the Supabase anon key
-.github/workflows/deploy-repo.yml    ← package + publish .ipk + apps.json to Vercel behind Basic Auth; the TV installs from this homebrew repo (the workflow never touches the TV)
+.github/workflows/deploy-repo.yml    ← package + publish .ipk + apps.json to Vercel behind Basic Auth; the TV installs from this homebrew repo (the workflow never touches the TV). Also builds and publishes nadavcoh/kidtube-tv (second app)
                            (deploy-webos.yml, the old Tailscale push to the TV, was removed 2026-11-25 — historical)
 pairing-backend/        ← RETIRED — superseded by webapp/api/auth/*, safe to delete
                            once the new flow is confirmed working end-to-end
@@ -364,7 +365,8 @@ reuse `overlayDate` for it — they mean different things.
 Added 2026-11-07. Since 2026-11-25 this is the only deploy workflow: it
 publishes the app as a webOS homebrew repo that the TV installs from (it never
 touches the TV and never commits `apps.json`). Triggers: push to `main` under
-`src/**` (or to the workflow file) and manual `workflow_dispatch`.
+`src/**` (or to the workflow file), a `repository_dispatch` of type
+`kidtube-tv-updated` (sent by `nadavcoh/kidtube-tv`), and manual `workflow_dispatch`.
 
 Steps: build the `.ipk` (placeholder injection into `app.js`/`appinfo.json` and
 the optional icon decrypt, the same packaging steps the removed
@@ -401,6 +403,37 @@ Hosting facts (as of 2026-11-21):
   trailing space in the `VERCEL_PROJECT_ID` secret (visible as `*** ` in the log)
   — now handled by the trim step. A first run also fails at the deploy step until
   the project and the three secrets exist.
+
+### Second app: kidtube-tv (added 2026-12-09)
+
+This one homebrew repo also publishes `nadavcoh/kidtube-tv` (kid-safe YouTube
+player, app id `com.nadavcoh.kidtubetv`). Decision: the slideshow repo hosts the
+shared deploy, because each deploy replaces the whole `dist/` of the single
+Vercel project, so two independent workflows would wipe each other. Commit
+`5eef823` added these steps; nothing in the slideshow's own steps changed:
+
+- `on.repository_dispatch.types: [kidtube-tv-updated]`.
+- **Checkout kidtube-tv** (public repo, into `kidtube-tv/`, no token) and
+  **Package kidtube-tv ipk** (`ares-package kidtube-tv/tv --no-minify -o out-kidtube`).
+  The separate `-o` folder matters: "Locate built ipk" does `ls ./*.ipk | head -n1`
+  in the working directory and must keep seeing only the slideshow's `.ipk`.
+- **Add kidtube-tv to apps.json** (a second `node` heredoc after the generator):
+  pushes a package with its own manifest, sha256, size and icon, resets `paging`,
+  and throws if the app id already exists in `apps.json`. Keep the two ids
+  different.
+- **Assemble dist/** also does `mv out-kidtube/*.ipk dist/`.
+- kidtube-tv needs no injected secrets: its `tv/config.js` holds only public values.
+  Don't add placeholder injection for it unless that changes.
+- The trigger lives in the other repo: `kidtube-tv/.github/workflows/deploy-notify.yml`
+  posts the dispatch event on pushes to `tv/**`, using the secret
+  `SLIDESHOW_DISPATCH_TOKEN` there (fine-grained token, Contents read/write on this
+  repo). Without the secret it only warns. Every run republishes both apps.
+- Packaging caveat found while testing: `ares-package --app-exclude test` did not
+  exclude a folder, so kidtube-tv keeps its tests outside `tv/`.
+- Editing this workflow through the push connector (`edit_file`) works only for
+  names matching `deploy*.yml` and needs the GitHub App's Workflows permission. One
+  `edit_file` call failed with "Object does not exist" and succeeded on a retry:
+  check `list_commits` for whether the write landed before retrying.
 
 ## Removed workflow: `deploy-webos.yml` (historical)
 
@@ -743,6 +776,13 @@ third-party API scope headaches, just "prove you're the one allowed
 GitHub account").
 
 ## Open items / things a new session might need to pick up
+
+- **kidtube-tv in this homebrew repo (added 2026-12-09, not yet verified).** The first
+  combined run of `deploy-repo.yml` (triggered by the commit that added the steps)
+  has not been checked: confirm in the Actions tab that it passed, that
+  `apps.json` lists both packages, and that the Homebrew Channel shows both apps
+  after a repository refresh. Also add the `SLIDESHOW_DISPATCH_TOKEN` secret in
+  `nadavcoh/kidtube-tv` so its pushes trigger this workflow.
 
 - **Resolved 2026-11-09: locations on the TV.** The build that reads the
   normalized columns (commit `3304065`) was deployed to the TV on 2026-11-08 —
