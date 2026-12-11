@@ -432,8 +432,10 @@ Vercel project, so two independent workflows would wipe each other. Commit
   exclude a folder, so kidtube-tv keeps its tests outside `tv/`.
 - Editing this workflow through the push connector (`edit_file`) works only for
   names matching `deploy*.yml` and needs the GitHub App's Workflows permission. One
-  `edit_file` call failed with "Object does not exist" and succeeded on a retry:
-  check `list_commits` for whether the write landed before retrying.
+  `edit_file` call failed with "Object does not exist" on the ref update and succeeded
+  on a retry; since 2026-12-10 the connector (`gh-push-mcp` `059cf99`) retries that
+  error itself. If a write still fails, check `list_commits` for whether it landed
+  before retrying.
 
 ## Removed workflow: `deploy-webos.yml` (historical)
 
